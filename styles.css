@@ -1,18 +1,16 @@
 .noc-highlight {
   padding: 2px 4px;
   border-radius: 3px;
-  font-weight: 500;
+  font-weight: inherit;
   transition: all 0.2s ease;
   cursor: default;
   position: relative;
   display: inline;
   line-height: 1.4;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
 }
 
 .noc-highlight:hover {
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
-  transform: translateY(-1px);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
 }
 
 .noc-highlight.noc-urgent {

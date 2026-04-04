@@ -32,9 +32,10 @@ async function cleanupExpiredKeywords() {
     if (!client.keywords) return;
     
     const originalLength = client.keywords.length;
+    const ONE_HOUR = 60 * 60 * 1000;
     client.keywords = client.keywords.filter(keyword => {
       if (!keyword.expiration) return true;
-      return new Date(keyword.expiration) >= now;
+      return (new Date(keyword.expiration).getTime() + ONE_HOUR) >= now.getTime();
     });
     
     if (client.keywords.length !== originalLength) {
@@ -43,7 +44,7 @@ async function cleanupExpiredKeywords() {
   });
   
   if (hasChanges) {
-    await chrome.storage.local.set({ clients });
+    await chrome.storage.sync.set({ clients });
     
     chrome.tabs.query({}, (tabs) => {
       tabs.forEach(tab => {
@@ -56,7 +57,7 @@ async function cleanupExpiredKeywords() {
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes.clients) {
+  if (area === 'sync' && changes.clients) {
     initializeContextMenus();
   }
 });
@@ -92,7 +93,7 @@ async function initializeContextMenus() {
 }
 
 async function loadClients() {
-  const result = await chrome.storage.local.get(['clients']);
+  const result = await chrome.storage.sync.get(['clients']);
   clients = result.clients || [];
 }
 
@@ -126,12 +127,14 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     const newKeyword = {
       id: generateId(),
       text: selectedText,
-      expiration: null,
+      expiration: getDefaultExpiration(),
+      triggerWords: [],
+      comment: null,
       matchCount: 0
     };
     
     client.keywords.push(newKeyword);
-    await chrome.storage.local.set({ clients });
+    await chrome.storage.sync.set({ clients });
     
     chrome.notifications.create({
       type: 'basic',
@@ -151,4 +154,11 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 
 function generateId() {
   return Date.now().toString(36) + Math.random().toString(36).substr(2, 9);
+}
+
+function getDefaultExpiration() {
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(9, 0, 0, 0);
+  return tomorrow.toISOString().slice(0, 16);
 }

@@ -7,9 +7,11 @@ let editKeywordId = null;
 let formVisible = false;
 let currentTheme = 'light';
 let confirmCallback = null;
+let isEnabled = true;
 
 document.addEventListener('DOMContentLoaded', async () => {
   await loadTheme();
+  await loadMasterToggle();
   await loadClients();
   await updateStats();
   setupEventListeners();
@@ -17,7 +19,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 });
 
 async function loadTheme() {
-  const result = await chrome.storage.local.get(['theme']);
+  const result = await chrome.storage.sync.get(['theme']);
   currentTheme = result.theme || 'light';
   applyTheme(currentTheme);
 }
@@ -39,12 +41,38 @@ function updateThemeIcon(theme) {
 async function toggleTheme() {
   currentTheme = currentTheme === 'light' ? 'dark' : 'light';
   applyTheme(currentTheme);
-  await chrome.storage.local.set({ theme: currentTheme });
+  await chrome.storage.sync.set({ theme: currentTheme });
+}
+
+async function loadMasterToggle() {
+  const result = await chrome.storage.sync.get(['isEnabled']);
+  isEnabled = result.isEnabled !== false;
+  applyMasterToggle();
+}
+
+function applyMasterToggle() {
+  const toggle = document.getElementById('masterToggle');
+  const label = document.querySelector('.master-toggle-label');
+  const body = document.body;
+  if (toggle) toggle.checked = isEnabled;
+  if (label) label.textContent = isEnabled ? 'ON' : 'OFF';
+  if (isEnabled) {
+    body.classList.remove('highlights-disabled');
+  } else {
+    body.classList.add('highlights-disabled');
+  }
+}
+
+async function toggleMasterSwitch() {
+  isEnabled = !isEnabled;
+  applyMasterToggle();
+  await chrome.storage.sync.set({ isEnabled });
 }
 
 function setupEventListeners() {
   document.getElementById('addClientBtn').addEventListener('click', () => openClientModal());
   document.getElementById('themeToggle').addEventListener('click', toggleTheme);
+  document.getElementById('masterToggle').addEventListener('change', toggleMasterSwitch);
   document.getElementById('menuToggle').addEventListener('click', toggleDropdown);
   document.getElementById('exportMenuItem').addEventListener('click', () => {
     closeDropdown();
@@ -187,10 +215,22 @@ function filterKeywords(searchTerm) {
     const matchCount = keyword.matchCount || 0;
     const matchBadgeClass = matchCount > 0 ? 'match-badge active' : 'match-badge';
     
+    const triggerBadge = keyword.triggerWords && keyword.triggerWords.length > 0
+      ? `<div class="trigger-badge active">IF: ${escapeHtml(keyword.triggerWords.join(', '))}</div>`
+      : '';
+    
+    const commentIcon = keyword.comment
+      ? `<span class="comment-icon">?<span class="comment-tooltip">${escapeHtml(keyword.comment)}</span></span>`
+      : '';
+    
     return `
       <div class="keyword-row">
         <div class="keyword-row-col">
-          <div class="keyword-string">${escapeHtml(keyword.text)}</div>
+          <div class="keyword-name-wrapper">
+            <div class="keyword-string">${escapeHtml(keyword.text)}</div>
+            ${commentIcon}
+          </div>
+          ${triggerBadge}
         </div>
         <div class="keyword-row-col">
           ${expirationText}
@@ -247,8 +287,9 @@ function handleKeywordTableClick(e) {
 }
 
 async function loadClients() {
-  const result = await chrome.storage.local.get(['clients']);
+  const result = await chrome.storage.sync.get(['clients']);
   clients = result.clients || [];
+  sortClients();
   if (currentView === 'main') {
     renderClients();
   } else if (currentView === 'details') {
@@ -256,8 +297,12 @@ async function loadClients() {
   }
 }
 
+function sortClients() {
+  clients.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+}
+
 async function saveClients() {
-  await chrome.storage.local.set({ clients });
+  await chrome.storage.sync.set({ clients });
   notifyContentScripts();
 }
 
@@ -387,10 +432,22 @@ function renderKeywordTableBody(keywords) {
     const matchCount = keyword.matchCount || 0;
     const matchBadgeClass = matchCount > 0 ? 'match-badge active' : 'match-badge';
     
+    const triggerBadge = keyword.triggerWords && keyword.triggerWords.length > 0
+      ? `<div class="trigger-badge active">IF: ${escapeHtml(keyword.triggerWords.join(', '))}</div>`
+      : '';
+    
+    const commentIcon = keyword.comment
+      ? `<span class="comment-icon">?<span class="comment-tooltip">${escapeHtml(keyword.comment)}</span></span>`
+      : '';
+    
     return `
       <div class="keyword-row">
         <div class="keyword-row-col">
-          <div class="keyword-string">${escapeHtml(keyword.text)}</div>
+          <div class="keyword-name-wrapper">
+            <div class="keyword-string">${escapeHtml(keyword.text)}</div>
+            ${commentIcon}
+          </div>
+          ${triggerBadge}
         </div>
         <div class="keyword-row-col">
           ${expirationText}
@@ -528,6 +585,18 @@ function hideForm() {
 function clearFormInputs() {
   document.getElementById('newKeywordText').value = '';
   document.getElementById('newKeywordExpiration').value = '';
+  document.getElementById('newTriggerWords').value = '';
+  document.getElementById('newKeywordComment').value = '';
+}
+
+function parseTriggerWords(input) {
+  if (!input || !input.trim()) return [];
+  return input.split(',').map(w => w.trim()).filter(w => w.length > 0);
+}
+
+function formatTriggerWords(triggerWords) {
+  if (!triggerWords || triggerWords.length === 0) return '';
+  return triggerWords.join(', ');
 }
 
 function openClientModal(clientId = null) {
@@ -606,6 +675,7 @@ async function saveClient() {
     showToast('Group created successfully');
   }
   
+  sortClients();
   await saveClients();
   renderClients();
   closeModal('clientModal');
@@ -642,10 +712,16 @@ async function addKeyword() {
   const client = clients.find(c => c.id === currentClientId);
   if (!client) return;
   
+  const triggerWordsRaw = document.getElementById('newTriggerWords').value;
+  const triggerWords = parseTriggerWords(triggerWordsRaw);
+  const comment = document.getElementById('newKeywordComment').value.trim();
+  
   const newKeyword = {
     id: generateId(),
     text,
     expiration: expiration || null,
+    triggerWords: triggerWords,
+    comment: comment || null,
     matchCount: 0
   };
   
@@ -671,8 +747,13 @@ function openKeywordEditModal(keywordId) {
   const textInput = document.getElementById('editKeywordText');
   const expirationInput = document.getElementById('editKeywordExpiration');
   
+  const triggerInput = document.getElementById('editTriggerWords');
+  const commentInput = document.getElementById('editKeywordComment');
+  
   textInput.value = keyword.text;
   expirationInput.value = keyword.expiration || '';
+  triggerInput.value = formatTriggerWords(keyword.triggerWords);
+  commentInput.value = keyword.comment || '';
   
   modal.classList.add('active');
   textInput.focus();
@@ -693,8 +774,15 @@ async function saveKeywordChanges() {
   const keyword = client.keywords.find(k => k.id === editKeywordId);
   if (!keyword) return;
   
+  const triggerWordsRaw = document.getElementById('editTriggerWords').value;
+  const triggerWords = parseTriggerWords(triggerWordsRaw);
+  
+  const comment = document.getElementById('editKeywordComment').value.trim();
+  
   keyword.text = text;
   keyword.expiration = expiration || null;
+  keyword.triggerWords = triggerWords;
+  keyword.comment = comment || null;
   
   await saveClients();
   closeModal('keywordEditModal');
@@ -811,6 +899,7 @@ async function importConfig(event) {
     
     showConfirm('This will replace your current configuration. Continue?', async () => {
       clients = config.clients;
+      sortClients();
       await saveClients();
       renderClients();
       showView('main');

@@ -3,6 +3,7 @@ let highlightedNodes = new Map();
 let observer = null;
 let debounceTimer = null;
 let rehighlightInterval = null;
+let isEnabled = true;
 const DEBOUNCE_DELAY = 300;
 const REHIGHLIGHT_INTERVAL_MS = 2000;
 
@@ -16,8 +17,9 @@ async function initialize() {
 }
 
 async function loadConfiguration() {
-  const result = await chrome.storage.local.get(['clients']);
+  const result = await chrome.storage.sync.get(['clients', 'isEnabled']);
   clients = result.clients || [];
+  isEnabled = result.isEnabled !== false;
 }
 
 function setupMessageListener() {
@@ -36,8 +38,16 @@ function setupMessageListener() {
   });
   
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes.clients) {
+    if (area === 'sync' && changes.clients) {
       handleUpdateHighlights();
+    }
+    if (area === 'sync' && changes.isEnabled) {
+      isEnabled = changes.isEnabled.newValue !== false;
+      if (!isEnabled) {
+        removeAllHighlights();
+      } else {
+        handleUpdateHighlights();
+      }
     }
   });
 }
@@ -54,16 +64,22 @@ async function handleAddKeywordFromContext(clientId, selectedText) {
   const client = clients.find(c => c.id === clientId);
   if (!client) return;
   
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(9, 0, 0, 0);
+  
   const newKeyword = {
     id: generateId(),
     text: selectedText,
-    expiration: null,
+    expiration: tomorrow.toISOString().slice(0, 16),
+    triggerWords: [],
+    comment: null,
     urgent: false,
     matchCount: 0
   };
   
   client.keywords.push(newKeyword);
-  await chrome.storage.local.set({ clients });
+  await chrome.storage.sync.set({ clients });
   
   removeAllHighlights();
   highlightPage();
@@ -159,6 +175,8 @@ function handleMutations(mutations) {
 }
 
 function highlightPage() {
+  if (!isEnabled) return;
+  
   const activeKeywords = getActiveKeywords();
   
   if (activeKeywords.length === 0) {
@@ -225,6 +243,7 @@ function scanForShadowRoots(root, activeKeywords) {
 function getActiveKeywords() {
   const now = new Date();
   const activeKeywords = [];
+  const pageText = getPageText();
   
   clients.forEach(client => {
     if (!client.keywords) return;
@@ -233,17 +252,30 @@ function getActiveKeywords() {
       const isExpired = keyword.expiration && new Date(keyword.expiration) < now;
       
       if (!isExpired) {
+        if (keyword.triggerWords && keyword.triggerWords.length > 0) {
+          const allTriggersPresent = keyword.triggerWords.every(
+            tw => pageText.includes(tw.toLowerCase())
+          );
+          if (!allTriggersPresent) return;
+        }
+        
         activeKeywords.push({
           text: keyword.text,
           color: client.color,
           urgent: keyword.urgent,
-          id: keyword.id
+          id: keyword.id,
+          groupName: client.name
         });
       }
     });
   });
   
   return activeKeywords;
+}
+
+function getPageText() {
+  if (!document.body) return '';
+  return document.body.innerText.toLowerCase();
 }
 
 function highlightTextNode(textNode, activeKeywords) {
@@ -302,8 +334,8 @@ function highlightTextNode(textNode, activeKeywords) {
     const keywords = match.keywords || [match.keyword];
     const primaryKeyword = keywords[0];
     
-    highlightSpan.style.setProperty('background-color', primaryKeyword.color, 'important');
-    highlightSpan.style.setProperty('color', getContrastColor(primaryKeyword.color), 'important');
+    highlightSpan.style.setProperty('background-color', hexToRgba(primaryKeyword.color, 0.4), 'important');
+    highlightSpan.style.setProperty('color', 'inherit', 'important');
     
     if (primaryKeyword.urgent) {
       highlightSpan.classList.add('noc-urgent');
@@ -311,9 +343,10 @@ function highlightTextNode(textNode, activeKeywords) {
     
     if (keywords.length > 1) {
       highlightSpan.classList.add('noc-multiple');
-      highlightSpan.title = `Multiple matches: ${keywords.map(k => k.text).join(', ')}`;
+      const groups = [...new Set(keywords.map(k => k.groupName))];
+      highlightSpan.title = `Multiple matches: ${keywords.map(k => k.text).join(', ')}\nGroups: ${groups.join(', ')}`;
     } else {
-      highlightSpan.title = `Highlighted: ${primaryKeyword.text}`;
+      highlightSpan.title = `${primaryKeyword.text} [${primaryKeyword.groupName}]`;
     }
     
     highlightSpan.textContent = originalText.substring(match.start, match.end);
@@ -361,6 +394,7 @@ function removeHighlightsFromNode(root) {
 function calculateStats() {
   const stats = {};
   
+  if (!isEnabled) return stats;
   if (!document.body) return stats;
   
   collectStatsFromNode(document.body, stats);
@@ -389,6 +423,12 @@ function collectStatsFromNode(root, stats) {
       collectStatsFromNode(element.shadowRoot, stats);
     }
   });
+}
+
+function hexToRgba(hex, alpha) {
+  const rgb = hexToRgb(hex);
+  if (!rgb) return hex;
+  return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})`;
 }
 
 function getContrastColor(hexColor) {
